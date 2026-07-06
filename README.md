@@ -135,6 +135,31 @@ build-fix . --no-verify
 
 # JSON output (for CI integration)
 build-fix . --json
+
+# Dry-run a SINGLE file and print a unified diff (writes nothing)
+build-fix --diff src/App.tsx
+build-fix --diff src/App.tsx --log build.log --json
+
+# Run only a subset of agents
+build-fix . --agents unused_import,duplicate_var
+```
+
+### Dry-run / preview API
+
+`--diff` is backed by `build_fix.preview_source`, a disk-free, single-file
+preview that the hosted web tool also calls — so the CLI and web app share one
+contract:
+
+```python
+from build_fix import preview_source
+
+result = preview_source(
+    source=open("src/App.tsx").read(),
+    path="src/App.tsx",
+    build_log=None,                 # optional: unlocks log-driven agents
+    agents=["unused_import", "duplicate_var"],  # optional subset
+)
+# -> {path, changed, original, fixed, edits:[{agent, description}], diff}
 ```
 
 ---

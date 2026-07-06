@@ -48,8 +48,51 @@ def main():
         action="store_true",
         help="Output result as JSON",
     )
+    parser.add_argument(
+        "--diff",
+        metavar="FILE",
+        help="Dry-run a SINGLE file and print a unified diff (writes nothing)",
+    )
+    parser.add_argument(
+        "--agents",
+        metavar="A,B,C",
+        help="Comma-separated subset of agents to run (default: all)",
+    )
 
     args = parser.parse_args()
+
+    agent_subset = (
+        [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+    )
+
+    # Single-file dry-run / diff mode: never touches disk.
+    if args.diff:
+        from build_fix.fixer import preview_source
+
+        src_path = Path(args.diff)
+        if not src_path.is_file():
+            print(f"Error: {src_path} is not a file", file=sys.stderr)
+            sys.exit(1)
+        build_log = None
+        if args.log:
+            log_path = Path(args.log)
+            if log_path.exists():
+                build_log = log_path.read_text(encoding="utf-8", errors="replace")
+        preview = preview_source(
+            source=src_path.read_text(encoding="utf-8", errors="replace"),
+            path=src_path.name,
+            build_log=build_log,
+            agents=agent_subset,
+        )
+        if args.json:
+            print(json.dumps(preview, indent=2))
+        elif not preview["changed"]:
+            print("No automatic fixes found.")
+        else:
+            for e in preview["edits"]:
+                print(f"# {e['agent']}: {e['description']}")
+            print(preview["diff"])
+        sys.exit(0)
 
     root = Path(args.project_root).resolve()
     if not root.is_dir():

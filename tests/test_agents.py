@@ -181,3 +181,61 @@ def test_no_edits_on_clean_file():
         all_edits.extend(agent.run(project).edits)
     # Should be no edits - the file is clean
     assert all_edits == []
+
+
+# ── preview_source / unified_diff (web-engine contract) ──────────────────────
+
+def test_preview_source_unused_and_duplicate():
+    from build_fix import preview_source
+    code = (
+        'import { useState, useMemo } from "react";\n'
+        'const total = 5;\n'
+        'function total() { return 1; }\n'
+    )
+    r = preview_source(code, "App.tsx")
+    assert r["changed"] is True
+    agents = {e["agent"] for e in r["edits"]}
+    assert "unused_import" in agents
+    assert "duplicate_var" in agents
+    assert "useMemo" not in r["fixed"]
+    assert "total_2" in r["fixed"]
+    assert r["diff"].startswith("--- a/App.tsx")
+
+
+def test_preview_source_log_driven_missing_export():
+    from build_fix import preview_source
+    r = preview_source(
+        "const helper = () => 1;\n",
+        "util.ts",
+        build_log="error TS2305: Module './util' has no exported member 'helper'.",
+    )
+    assert r["changed"] is True
+    assert r["fixed"].startswith("export const helper")
+    assert any(e["agent"] == "missing_export" for e in r["edits"])
+
+
+def test_preview_source_agent_subset():
+    from build_fix import preview_source
+    code = (
+        'import { useState, useMemo } from "react";\n'
+        'const total = 5;\n'
+        'function total() { return 1; }\n'
+    )
+    r = preview_source(code, "App.tsx", agents=["duplicate_var"])
+    # only the duplicate_var agent runs; unused import is left untouched
+    assert {e["agent"] for e in r["edits"]} == {"duplicate_var"}
+    assert "useMemo" in r["fixed"]
+
+
+def test_preview_source_clean_file_no_diff():
+    from build_fix import preview_source
+    r = preview_source("export const x = 1;\n", "clean.ts")
+    assert r["changed"] is False
+    assert r["diff"] == ""
+    assert r["edits"] == []
+
+
+def test_unified_diff_identical_is_empty():
+    from build_fix import unified_diff
+    assert unified_diff("a\nb\n", "a\nb\n", "f.ts") == ""
+    assert unified_diff("a\n", "b\n", "f.ts").startswith("--- a/f.ts")

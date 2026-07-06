@@ -5,6 +5,7 @@ Runs all agents, deduplicates edits, applies with safety limits
 (max 5 edits/file, 10 total), then optionally verifies with a build command.
 Reverts on failure.
 """
+import difflib
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -151,6 +152,89 @@ def _revert(root: Path, backup: Dict[str, str]) -> None:
             (root / rel).write_text(content, encoding="utf-8")
         except Exception:
             pass
+
+
+def unified_diff(original: str, fixed: str, path: str = "input") -> str:
+    """Git-style unified diff between two source strings (empty if identical)."""
+    if original == fixed:
+        return ""
+    diff = difflib.unified_diff(
+        original.splitlines(),
+        fixed.splitlines(),
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+        lineterm="",
+    )
+    return "\n".join(diff)
+
+
+def preview_source(
+    source: str,
+    path: str = "input.tsx",
+    build_log: Optional[str] = None,
+    agents: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    In-memory, disk-free dry run over a SINGLE file's source.
+
+    Runs the agent pipeline against `source` (writing nothing) and returns the
+    patched text, the per-agent edits, and a unified diff. This is the shared
+    contract the hosted web tool calls, so the OSS CLI and the web app stay in
+    sync.
+
+    Args:
+        source:     The file contents to fix.
+        path:       Logical path/name (used in the diff header + ext detection).
+        build_log:  Optional captured build log -- unlocks the log-driven agents
+                    (missing_export, export_spelling, implicit_any,
+                    missing_return_type).
+        agents:     Optional subset of agent names to run (default: all).
+
+    Returns:
+        {
+          "path": str, "changed": bool, "original": str, "fixed": str,
+          "edits": [{"agent": str, "description": str}],
+          "diff": str,
+        }
+    """
+    import tempfile
+
+    context: Dict[str, Any] = {}
+    if build_log:
+        context["build_log"] = build_log
+
+    fixed = source
+    edits: List[Dict[str, str]] = []
+    wanted = set(agents) if agents else None
+
+    # Each agent reads files from disk, so stage the single source in a temp dir
+    # and re-run the pipeline agent-by-agent, threading the result forward.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for agent in get_all_agents():
+            if wanted is not None and agent.name not in wanted:
+                continue
+            target.write_text(fixed, encoding="utf-8")
+            result = agent.run(project_root=root, context=context)
+            for e in result.edits:
+                if e.file_path != path:
+                    continue
+                # Agents emit whole-file old/new strings; trust the new_string.
+                if e.new_string != fixed:
+                    fixed = e.new_string
+                    edits.append({"agent": agent.name, "description": e.description})
+                    break
+
+    return {
+        "path": path,
+        "changed": fixed != source,
+        "original": source,
+        "fixed": fixed,
+        "edits": edits,
+        "diff": unified_diff(source, fixed, path),
+    }
 
 
 def _result(success, message, applied_edits, build_verified, reverted, build_output=""):
